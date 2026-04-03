@@ -276,6 +276,9 @@ impl<P: MlDsaParams> fmt::Debug for ExpandedSigningKey<P> {
     }
 }
 
+// pq-diary patch: extend zeroize coverage to include the NTT-domain derived values
+// (s1_hat, s2_hat, t0_hat, A_hat).  These contain transformed secret key material
+// and must be erased alongside the canonical secret fields.
 #[cfg(feature = "zeroize")]
 impl<P: MlDsaParams> Drop for ExpandedSigningKey<P> {
     fn drop(&mut self) {
@@ -285,6 +288,14 @@ impl<P: MlDsaParams> Drop for ExpandedSigningKey<P> {
         self.s1.zeroize();
         self.s2.zeroize();
         self.t0.zeroize();
+        // pq-diary: zeroize NTT-transformed secret components.
+        // NttVector implements Zeroize via module-lattice/zeroize feature.
+        self.s1_hat.zeroize();
+        self.s2_hat.zeroize();
+        self.t0_hat.zeroize();
+        // NttMatrix does not implement Zeroize; access the public inner Array field.
+        // Array<NttVector<F, L>, K> implements Zeroize when NttVector: Zeroize (hybrid-array/zeroize).
+        self.A_hat.0.zeroize();
     }
 }
 
@@ -387,9 +398,13 @@ impl<P: MlDsaParams> ExpandedSigningKey<P> {
             let z = &y + &cs1;
             let r0 = (&w - &cs2).low_bits::<P::TwoGamma2>();
 
-            if z.infinity_norm() >= P::GAMMA1_MINUS_BETA
-                || r0.infinity_norm() >= P::GAMMA2_MINUS_BETA
-            {
+            // CVE-2026-22705 patch: compute both infinity norms unconditionally before
+            // branching.  The original `||` short-circuit caused `r0.infinity_norm()` to
+            // be skipped when the `z` check already failed, creating a measurable timing
+            // difference that could leak information about the secret key material.
+            let z_norm_exceeds = z.infinity_norm() >= P::GAMMA1_MINUS_BETA;
+            let r0_norm_exceeds = r0.infinity_norm() >= P::GAMMA2_MINUS_BETA;
+            if z_norm_exceeds || r0_norm_exceeds {
                 continue;
             }
 
